@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dual Snake Challenge</title>
+    <!-- Load Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Three.js for simulation/game loop timing, though we'll use requestAnimationFrame -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Load Firebase/Firestore Modules -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, addDoc, onSnapshot, collection, query, limit, orderBy } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables for Firebase access
+        window.initializeApp = initializeApp;
+        window.getAuth = getAuth;
+        window.signInAnonymously = signInAnonymously;
+        window.signInWithCustomToken = signInWithCustomToken;
+        window.onAuthStateChanged = onAuthStateChanged;
+        window.getFirestore = getFirestore;
+        window.addDoc = addDoc;
+        window.onSnapshot = onSnapshot;
+        window.collection = collection;
+        window.query = query;
+        window.limit = limit;
+        window.orderBy = orderBy;
+        window.doc = doc;
+    </script>
+    <style>
+        /* Custom CSS for a better game feel */
+        body {
+            font-family: 'Inter', sans-serif;
+            background: #1f2937; /* Dark gray background */
+        }
+        canvas {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
+            border: 4px solid #4b5563; /* Darker border */
+            background-color: #0c0d10; /* Very dark canvas background */
+        }
+        .btn-game {
+            transition: all 0.1s ease-in-out;
+            transform: translateY(0);
+        }
+        .btn-game:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
+        }
+        .ai-score {
+            color: #ef4444; /* Red for AI */
+        }
+        .player-score {
+            color: #10b981; /* Green for Player */
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+    <div class="w-full max-w-4xl flex flex-col lg:flex-row gap-6 p-6 bg-gray-800 rounded-xl shadow-2xl">
+
+        <!-- Game Area (Left/Top) -->
+        <div class="flex-1 flex flex-col items-center">
+            <h1 class="text-3xl font-bold mb-4 text-white">🐍 Dual Snake Challenge 🤖</h1>
+
+            <!-- Scoreboard -->
+            <div class="flex justify-between w-full max-w-xs md:max-w-md lg:max-w-full text-center mb-4 p-3 rounded-lg bg-gray-900 shadow-inner">
+                <div class="w-1/2">
+                    <p class="text-sm uppercase text-gray-400">Player Score (Green)</p>
+                    <span id="player-score" class="text-2xl font-extrabold player-score">0</span>
+                </div>
+                <div class="w-1/2">
+                    <p class="text-sm uppercase text-gray-400">AI Score (Red)</p>
+                    <span id="ai-score" class="text-2xl font-extrabold ai-score">0</span>
+                </div>
+            </div>
+
+            <!-- Canvas Container -->
+            <div id="game-container" class="relative w-full aspect-square max-w-xl">
+                <canvas id="gameCanvas" class="w-full h-full rounded-lg"></canvas>
+
+                <!-- Game State Overlay -->
+                <div id="game-overlay" class="absolute inset-0 flex items-center justify-center bg-black bg-opacity-70 transition-opacity duration-300 rounded-lg hidden">
+                    <div class="text-center p-8 bg-gray-700 rounded-lg shadow-xl">
+                        <h2 id="overlay-title" class="text-4xl font-extrabold text-white mb-4">Game Over!</h2>
+                        <p id="overlay-message" class="text-xl text-gray-300 mb-6">The AI won this round.</p>
+                        <button id="start-button" class="btn-game bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-full text-lg shadow-lg">Start New Game</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Controls and Instructions -->
+            <div class="mt-4 p-4 w-full max-w-xl bg-gray-700 rounded-lg text-gray-300">
+                <p class="font-bold text-white mb-2">Controls (Green Snake):</p>
+                <div class="flex justify-center space-x-4">
+                    <kbd class="px-2 py-1 bg-gray-900 rounded-md shadow-inner text-sm">W / ↑</kbd>
+                    <kbd class="px-2 py-1 bg-gray-900 rounded-md shadow-inner text-sm">A / ←</kbd>
+                    <kbd class="px-2 py-1 bg-gray-900 rounded-md shadow-inner text-sm">S / ↓</kbd>
+                    <kbd class="px-2 py-1 bg-gray-900 rounded-md shadow-inner text-sm">D / →</kbd>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Leaderboard (Right/Bottom) -->
+        <div class="lg:w-72 mt-6 lg:mt-0 p-4 bg-gray-900 rounded-xl shadow-xl">
+            <h2 class="text-2xl font-bold mb-4 text-white border-b pb-2 border-gray-700">🏆 Leaderboard</h2>
+            <div id="leaderboard-list" class="space-y-2">
+                <!-- Leaderboard items will be inserted here -->
+                <p class="text-gray-400 text-center py-4">Loading scores...</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Firebase Initialization and Auth ---
+        let app, db, auth, userId = null;
+        let isAuthReady = false;
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+
+        /**
+         * Initializes Firebase and authenticates the user.
+         */
+        async function initializeFirebase() {
+            try {
+                if (Object.keys(firebaseConfig).length === 0) {
+                    console.error("Firebase config is missing. Leaderboard functionality will be disabled.");
+                    // Fallback to anonymous sign-in if config is available but token is missing
+                    app = window.initializeApp({});
+                    auth = window.getAuth(app);
+                    db = window.getFirestore(app);
+                    return;
+                }
+
+                app = window.initializeApp(firebaseConfig);
+                db = window.getFirestore(app);
+                auth = window.getAuth(app);
+
+                const __initial_auth_token = typeof window.__initial_auth_token !== 'undefined' ? window.__initial_auth_token : null;
+
+                if (__initial_auth_token) {
+                    await window.signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await window.signInAnonymously(auth);
+                }
+
+                window.onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        isAuthReady = true;
+                        console.log("Firebase initialized. User ID:", userId);
+                        loadLeaderboard();
+                    } else {
+                        console.log("No user signed in.");
+                    }
+                });
+
+            } catch (error) {
+                console.error("Error during Firebase setup:", error);
+            }
+        }
+
+        // --- Firestore Leaderboard Functions ---
+
+        /**
+         * Saves the final score of the player to the public leaderboard.
+         * @param {number} score The final score of the player.
+         * @param {string} winner The winner of the round ("Player" or "AI").
+         */
+        async function saveScore(score, winner) {
+            if (!db || !isAuthReady || score <= 0) return;
+
+            const collectionPath = `/artifacts/${appId}/public/data/snake_leaderboard`;
+            const playerName = `Player-${userId.substring(0, 4)}`; // Use short ID for display
+
+            try {
+                const docRef = await window.addDoc(window.collection(db, collectionPath), {
+                    score: score,
+                    winner: winner,
+                    playerName: playerName,
+                    timestamp: window.doc.serverTimestamp,
+                    userId: userId,
+                });
+                console.log("Score saved with ID: ", docRef.id);
+            } catch (e) {
+                console.error("Error adding document: ", e);
+            }
+        }
+
+        /**
+         * Sets up a real-time listener for the top 10 scores.
+         */
+        function loadLeaderboard() {
+            if (!db || !isAuthReady) return;
+
+            const leaderboardList = document.getElementById('leaderboard-list');
+            const collectionPath = `/artifacts/${appId}/public/data/snake_leaderboard`;
+            const q = window.query(
+                window.collection(db, collectionPath),
+                window.orderBy("score", "desc"),
+                window.limit(10)
+            );
+
+            window.onSnapshot(q, (querySnapshot) => {
+                leaderboardList.innerHTML = '';
+                if (querySnapshot.empty) {
+                    leaderboardList.innerHTML = '<p class="text-gray-400 text-center py-4">No scores yet. Be the first!</p>';
+                    return;
+                }
+
+                querySnapshot.forEach((doc, index) => {
+                    const data = doc.data();
+                    const item = document.createElement('div');
+                    item.className = 'flex justify-between items-center p-2 rounded-lg transition-colors duration-200 ' + (index % 2 === 0 ? 'bg-gray-800' : 'bg-gray-700');
+                    item.innerHTML = `
+                        <span class="font-semibold text-white">${index + 1}. ${data.playerName}</span>
+                        <span class="text-xl font-bold ${data.winner === 'Player' ? 'player-score' : 'ai-score'}">${data.score}</span>
+                    `;
+                    leaderboardList.appendChild(item);
+                });
+            }, (error) => {
+                console.error("Error listening to leaderboard:", error);
+                leaderboardList.innerHTML = '<p class="text-red-400 text-center py-4">Failed to load leaderboard.</p>';
+            });
+        }
+
+
+        // --- Game Setup and Constants ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplayPlayer = document.getElementById('player-score');
+        const scoreDisplayAI = document.getElementById('ai-score');
+        const overlay = document.getElementById('game-overlay');
+        const overlayTitle = document.getElementById('overlay-title');
+        const overlayMessage = document.getElementById('overlay-message');
+        const startButton = document.getElementById('start-button');
+
+        const TILE_SIZE = 20; // Size of each grid cell in pixels
+        const GRID_COUNT = 25; // Number of tiles in width/height (25x25 grid)
+        const GAME_SPEED = 10; // Frames per second (controls the snake speed)
+        let lastUpdateTime = 0;
+        let gameTime = 0;
+
+        // Game State Variables
+        let playerSnake, aiSnake, food;
+        let playerDirection, nextPlayerDirection;
+        let isRunning = false;
+        let scorePlayer = 0;
+        let scoreAI = 0;
+
+        // --- Core Game Logic ---
+
+        /**
+         * Resets the game state and starts the game loop.
+         */
+        function initGame() {
+            // Set canvas size based on grid
+            canvas.width = canvas.height = TILE_SIZE * GRID_COUNT;
+
+            // Initialize snakes and food
+            playerSnake = [{ x: 5, y: 5 }];
+            aiSnake = [{ x: GRID_COUNT - 6, y: GRID_COUNT - 6 }];
+            food = generateNewFoodPosition();
+
+            playerDirection = { x: 1, y: 0 };
+            nextPlayerDirection = { x: 1, y: 0 }; // Start moving right
+            
+            scorePlayer = 0;
+            scoreAI = 0;
+            scoreDisplayPlayer.textContent = scorePlayer;
+            scoreDisplayAI.textContent = scoreAI;
+
+            overlay.classList.add('hidden');
+            isRunning = true;
+            lastUpdateTime = performance.now();
+            gameTime = 0;
+            requestAnimationFrame(gameLoop);
+        }
+
+        /**
+         * Generates a new position for the food that is not occupied by any snake.
+         * @returns {{x: number, y: number}} The food coordinates.
+         */
+        function generateNewFoodPosition() {
+            let position;
+            do {
+                position = {
+                    x: Math.floor(Math.random() * GRID_COUNT),
+                    y: Math.floor(Math.random() * GRID_COUNT)
+                };
+            } while (isPositionOccupied(position));
+            return position;
+        }
+
+        /**
+         * Checks if a given position is occupied by either snake body.
+         * @param {{x: number, y: number}} pos The position to check.
+         * @returns {boolean} True if occupied, false otherwise.
+         */
+        function isPositionOccupied(pos) {
+            const occupied = playerSnake.some(segment => segment.x === pos.x && segment.y === pos.y) ||
+                             aiSnake.some(segment => segment.x === pos.x && segment.y === pos.y) ||
+                             (food && food.x === pos.x && pos.y === food.y);
+            return occupied;
+        }
+
+        /**
+         * Draws the game state on the canvas.
+         */
+        function drawGame() {
+            // 1. Clear Canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 2. Draw Food (Yellow circle)
+            ctx.fillStyle = '#facc15';
+            ctx.beginPath();
+            ctx.arc(
+                food.x * TILE_SIZE + TILE_SIZE / 2,
+                food.y * TILE_SIZE + TILE_SIZE / 2,
+                TILE_SIZE / 2 - 2, // Radius
+                0, Math.PI * 2
+            );
+            ctx.fill();
+
+            // 3. Draw Player Snake (Green)
+            drawSnake(playerSnake, '#10b981', '#059669'); // Tailwind green-500, green-600
+
+            // 4. Draw AI Snake (Red)
+            drawSnake(aiSnake, '#ef4444', '#dc2626'); // Tailwind red-500, red-600
+        }
+
+        /**
+         * Helper function to draw a snake.
+         * @param {Array<{x: number, y: number}>} snake The snake segments.
+         * @param {string} bodyColor The color for the body.
+         * @param {string} headColor The color for the head.
+         */
+        function drawSnake(snake, bodyColor, headColor) {
+            snake.forEach((segment, index) => {
+                ctx.fillStyle = (index === 0) ? headColor : bodyColor;
+                ctx.fillRect(segment.x * TILE_SIZE + 1, segment.y * TILE_SIZE + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+            });
+        }
+
+        /**
+         * Moves a snake, checks for collisions, and handles eating food.
+         * @param {Array<{x: number, y: number}>} snake The snake to move.
+         * @param {{x: number, y: number}} direction The direction of movement.
+         * @param {boolean} isPlayer True if moving the player snake.
+         * @returns {boolean} True if the snake died, false otherwise.
+         */
+        function moveSnake(snake, direction, isPlayer) {
+            const head = snake[0];
+            const newHead = {
+                x: head.x + direction.x,
+                y: head.y + direction.y
+            };
+
+            // 1. Collision Check (Wall or Self)
+            const isWallCollision = newHead.x < 0 || newHead.x >= GRID_COUNT || newHead.y < 0 || newHead.y >= GRID_COUNT;
+            const isSelfCollision = snake.some((segment, index) => index !== 0 && segment.x === newHead.x && segment.y === newHead.y);
+
+            if (isWallCollision || isSelfCollision) {
+                return true; // Snake died
+            }
+
+            // 2. Head-to-Head Collision Check (If new head positions are the same)
+            const opponentSnake = isPlayer ? aiSnake : playerSnake;
+            const opponentHead = opponentSnake[0];
+
+            if (newHead.x === opponentHead.x && newHead.y === opponentHead.y) {
+                 return true; // Head-to-head collision, both die
+            }
+
+            // 3. Opponent Body Collision Check
+            const isOpponentCollision = opponentSnake.some(segment => segment.x === newHead.x && segment.y === newHead.y);
+            if (isOpponentCollision) {
+                return true; // Snake died
+            }
+
+
+            // 4. Move the snake
+            snake.unshift(newHead);
+
+            // 5. Food Check
+            if (newHead.x === food.x && newHead.y === food.y) {
+                // EAT FOOD: Grow the snake and generate new food
+                if (isPlayer) {
+                    scorePlayer++;
+                    scoreDisplayPlayer.textContent = scorePlayer;
+                } else {
+                    scoreAI++;
+                    scoreDisplayAI.textContent = scoreAI;
+                }
+                food = generateNewFoodPosition();
+            } else {
+                // NO FOOD: Remove the tail segment (movement)
+                snake.pop();
+            }
+
+            return false; // Snake survived
+        }
+
+        // --- AI Logic (Simple Greedy Pathfinding) ---
+
+        /**
+         * Calculates the best next direction for the AI snake.
+         * Uses a greedy approach: move towards the food while avoiding immediate death.
+         * @returns {{x: number, y: number}} The next safe direction.
+         */
+        function getAIDirection() {
+            const head = aiSnake[0];
+            const directions = [
+                { x: 1, y: 0 }, { x: -1, y: 0 },
+                { x: 0, y: 1 }, { x: 0, y: -1 }
+            ];
+
+            let bestDirection = directions[0];
+            let minDistance = Infinity;
+
+            for (const dir of directions) {
+                const nextPos = { x: head.x + dir.x, y: head.y + dir.y };
+
+                // 1. Skip if reversing direction
+                if (aiSnake.length > 1 && nextPos.x === aiSnake[1].x && nextPos.y === aiSnake[1].y) continue;
+
+                // 2. Check for wall/self/opponent collision (Is it safe?)
+                const isWall = nextPos.x < 0 || nextPos.x >= GRID_COUNT || nextPos.y < 0 || nextPos.y >= GRID_COUNT;
+                const isSelf = aiSnake.some((segment, index) => index !== 0 && segment.x === nextPos.x && segment.y === nextPos.y);
+                const isPlayer = playerSnake.some(segment => segment.x === nextPos.x && segment.y === nextPos.y);
+                
+                if (isWall || isSelf || isPlayer) {
+                    continue; // Unsafe move
+                }
+
+                // 3. Calculate distance to food (Euclidean distance squared for efficiency)
+                const distance = Math.pow(nextPos.x - food.x, 2) + Math.pow(nextPos.y - food.y, 2);
+
+                // 4. Update best direction if closer to food
+                if (distance < minDistance) {
+                    minDistance = distance;
+                    bestDirection = dir;
+                }
+            }
+
+            return bestDirection;
+        }
+
+        // --- Game Loop and Input ---
+
+        /**
+         * The main game animation loop, called using requestAnimationFrame.
+         * @param {number} timestamp The high-resolution timestamp for the current frame.
+         */
+        function gameLoop(timestamp) {
+            if (!isRunning) return;
+
+            // Calculate the time since the last update
+            const delta = timestamp - lastUpdateTime;
+
+            // Update game state at the defined GAME_SPEED
+            if (delta >= 1000 / GAME_SPEED) {
+                lastUpdateTime = timestamp - (delta % (1000 / GAME_SPEED));
+                gameTime++;
+
+                // 1. Update Player Direction
+                playerDirection = nextPlayerDirection;
+
+                // 2. AI Movement
+                const aiDirection = getAIDirection();
+
+                // 3. Move Snakes & Check for Death
+                const playerDied = moveSnake(playerSnake, playerDirection, true);
+                const aiDied = moveSnake(aiSnake, aiDirection, false);
+
+                // 4. Game Over Logic
+                if (playerDied && aiDied) {
+                    endGame("Double Kill!", "It was a simultaneous, epic crash! It's a draw, but who got the high score?");
+                } else if (playerDied) {
+                    endGame("You crashed!", "The AI's cunning path was too much for you. Better luck next time!");
+                } else if (aiDied) {
+                    endGame("AI Crashed!", "You forced the AI into a fatal error! Victory is yours!");
+                }
+            }
+
+            drawGame();
+            requestAnimationFrame(gameLoop);
+        }
+
+        /**
+         * Ends the current game session, saves the score, and displays the overlay.
+         * @param {string} title The title for the game over screen.
+         * @param {string} message The message detailing the outcome.
+         */
+        function endGame(title, message) {
+            isRunning = false;
+
+            overlayTitle.textContent = title;
+            overlayMessage.textContent = `${message} Your score: ${scorePlayer}. AI Score: ${scoreAI}.`;
+            overlay.classList.remove('hidden');
+
+            const winner = scorePlayer >= scoreAI ? "Player" : "AI";
+            saveScore(Math.max(scorePlayer, scoreAI), winner);
+        }
+
+        // --- Event Listeners and Setup ---
+
+        startButton.addEventListener('click', initGame);
+
+        window.addEventListener('keydown', (e) => {
+            if (!isRunning) return;
+
+            const newDir = { x: 0, y: 0 };
+            switch (e.key) {
+                case 'ArrowUp':
+                case 'w':
+                    newDir.y = -1;
+                    break;
+                case 'ArrowDown':
+                case 's':
+                    newDir.y = 1;
+                    break;
+                case 'ArrowLeft':
+                case 'a':
+                    newDir.x = -1;
+                    break;
+                case 'ArrowRight':
+                case 'd':
+                    newDir.x = 1;
+                    break;
+                default:
+                    return; // Ignore other keys
+            }
+
+            // Prevent reversing direction immediately
+            if (newDir.x !== -playerDirection.x || newDir.y !== -playerDirection.y) {
+                nextPlayerDirection = newDir;
+            }
+
+            e.preventDefault(); // Stop scrolling with arrow keys
+        });
+
+        // Initialize on window load
+        window.onload = function() {
+            initializeFirebase();
+            initGame(); // Initialize the game once to show the start screen
+            overlay.classList.remove('hidden'); // Ensure overlay is visible initially
+            overlayTitle.textContent = "Dual Snake Challenge";
+            overlayMessage.textContent = "Compete against a smart AI opponent. Eat the yellow food to grow and score! Don't crash into walls, yourself, or the other snake!";
+        };
+    </script>
+</body>
+</html>

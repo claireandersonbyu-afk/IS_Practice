@@ -1,0 +1,18 @@
+body{
+    background-color:gray;
+}
+
+h1{
+    color:rgba(239, 59, 59, 0.752);
+    text-align:center;
+    font-size:72px;
+    font-weight:bold;
+    font-style:italic;
+    text-decoration:underline;
+}
+
+li{
+    color:blue;
+    font-family:Verdana, Geneva, Tahoma, sans-serif
+
+}
